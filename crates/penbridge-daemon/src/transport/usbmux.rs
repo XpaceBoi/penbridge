@@ -6,7 +6,7 @@
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use penbridge_proto::{PenPacket, PEN_PACKET_LEN};
+use penbridge_proto::{PenPacket, VideoFrameType, PEN_PACKET_LEN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{broadcast, mpsc};
@@ -92,17 +92,24 @@ async fn poll_once(
                 return;
             }
         }
+        let mut waiting_for_idr = false;
         loop {
             match rx.recv().await {
-                Ok(frame) => {
-                    let len = (frame.len() as u32).to_le_bytes();
-                    if writer.write_all(&len).await.is_err()
-                        || writer.write_all(&frame).await.is_err()
-                    {
-                        break;
+                Ok(first) => {
+                    let batch = drain_coalesced_frames(first, &mut rx, &mut waiting_for_idr);
+                    for frame in batch {
+                        let len = (frame.len() as u32).to_le_bytes();
+                        if writer.write_all(&len).await.is_err()
+                            || writer.write_all(&frame).await.is_err()
+                        {
+                            return;
+                        }
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    waiting_for_idr = true;
+                    continue;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -145,6 +152,42 @@ async fn recv_usbmux_plist(stream: &mut UnixStream) -> Result<String, String> {
     let mut body = vec![0u8; total_len - 16];
     stream.read_exact(&mut body).await.map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+fn is_idr_frame(frame: &[u8]) -> bool {
+    frame.len() > 4 && frame[4] == VideoFrameType::Idr as u8
+}
+
+/// Drains any newer queued frames from `rx` and jumps straight to the latest IDR frame if
+/// one is queued, preventing USB backlog buildup while never emitting post-lag orphan deltas.
+fn drain_coalesced_frames(
+    first: Arc<Vec<u8>>,
+    rx: &mut broadcast::Receiver<Arc<Vec<u8>>>,
+    waiting_for_idr: &mut bool,
+) -> Vec<Arc<Vec<u8>>> {
+    let mut queued = vec![first];
+    loop {
+        match rx.try_recv() {
+            Ok(newer) => queued.push(newer),
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                *waiting_for_idr = true;
+                queued.clear();
+            }
+            Err(broadcast::error::TryRecvError::Empty)
+            | Err(broadcast::error::TryRecvError::Closed) => break,
+        }
+    }
+
+    if let Some(last_idr_idx) = queued.iter().rposition(|f| is_idr_frame(f)) {
+        *waiting_for_idr = false;
+        return queued.split_off(last_idr_idx);
+    }
+
+    if *waiting_for_idr {
+        Vec::new()
+    } else {
+        queued
+    }
 }
 
 fn extract_first_usb_device_id(plist_xml: &str) -> Option<u32> {
@@ -271,5 +314,38 @@ mod tests {
             </dict>
         </array></dict></plist>"#;
         assert_eq!(extract_first_usb_device_id(network_only), None);
+    }
+
+    #[test]
+    fn coalesces_queued_frames_to_latest_idr_and_gates_after_lag() {
+        let (tx, mut rx) = broadcast::channel::<Arc<Vec<u8>>>(16);
+        let mk = |ft: VideoFrameType, tag: u8| {
+            Arc::new(penbridge_proto::encode_video_frame(ft, 1920, 1200, tag as u32, &[tag]))
+        };
+
+        // Case 1: backlog has Delta1, Delta2, IDR3, Delta4 -> jumps to IDR3 + Delta4
+        let first = mk(VideoFrameType::Delta, 1);
+        let _ = tx.send(mk(VideoFrameType::Delta, 2));
+        let _ = tx.send(mk(VideoFrameType::Idr, 3));
+        let _ = tx.send(mk(VideoFrameType::Delta, 4));
+        let mut waiting = false;
+        let out = drain_coalesced_frames(first, &mut rx, &mut waiting);
+        assert!(!waiting);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0][16], 3);
+        assert_eq!(out[1][16], 4);
+
+        // Case 2: waiting_for_idr drops deltas until an IDR arrives
+        let _ = tx.send(mk(VideoFrameType::Delta, 5));
+        let mut waiting = true;
+        let out_dropped = drain_coalesced_frames(mk(VideoFrameType::Delta, 4), &mut rx, &mut waiting);
+        assert!(waiting);
+        assert!(out_dropped.is_empty());
+
+        let _ = tx.send(mk(VideoFrameType::Idr, 6));
+        let out_resumed = drain_coalesced_frames(mk(VideoFrameType::Delta, 5), &mut rx, &mut waiting);
+        assert!(!waiting);
+        assert_eq!(out_resumed.len(), 1);
+        assert_eq!(out_resumed[0][16], 6);
     }
 }

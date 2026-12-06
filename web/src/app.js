@@ -201,6 +201,13 @@ function connect() {
         : decoder.lastStatus || "Connected"
       : "No WebCodecs";
     sendControl({ type: "request_keyframe" });
+    if (gammaInput && deadzoneInput) {
+      sendControl({
+        type: "set_pressure_curve",
+        gamma: parseFloat(gammaInput.value),
+        deadzone: parseFloat(deadzoneInput.value),
+      });
+    }
   };
 
   ws.onmessage = (event) => {
@@ -251,18 +258,111 @@ document.getElementById("btn-close-settings")?.addEventListener("click", () => {
   settingsDrawer.classList.add("hidden");
 });
 
+const PRESSURE_CURVE_KEY = "penbridge_pressure_curve_v1";
 const gammaInput = document.getElementById("opt-gamma");
 const deadzoneInput = document.getElementById("opt-deadzone");
 const gammaVal = document.getElementById("val-gamma");
 const deadzoneVal = document.getElementById("val-deadzone");
+const curveCanvas = document.getElementById("pressure-curve-preview");
+const curveCtx = curveCanvas ? curveCanvas.getContext("2d") : null;
+const presetBtns = Array.from(document.querySelectorAll(".preset-btn"));
+
+function drawPressureCurve(gamma, deadzone) {
+  if (!curveCtx || !curveCanvas) return;
+  const w = curveCanvas.width;
+  const h = curveCanvas.height;
+  const pad = 8;
+  const pw = w - pad * 2;
+  const ph = h - pad * 2;
+
+  curveCtx.clearRect(0, 0, w, h);
+  curveCtx.fillStyle = "#0d111a";
+  curveCtx.fillRect(0, 0, w, h);
+
+  // Subtle 4x4 grid
+  curveCtx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+  curveCtx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const gx = pad + (pw * i) / 4;
+    const gy = pad + (ph * i) / 4;
+    curveCtx.beginPath();
+    curveCtx.moveTo(gx, pad);
+    curveCtx.lineTo(gx, h - pad);
+    curveCtx.stroke();
+    curveCtx.beginPath();
+    curveCtx.moveTo(pad, gy);
+    curveCtx.lineTo(w - pad, gy);
+    curveCtx.stroke();
+  }
+
+  // Linear reference
+  curveCtx.save();
+  curveCtx.setLineDash([4, 4]);
+  curveCtx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+  curveCtx.beginPath();
+  curveCtx.moveTo(pad, h - pad);
+  curveCtx.lineTo(w - pad, pad);
+  curveCtx.stroke();
+  curveCtx.restore();
+
+  // Active curve
+  const grad = curveCtx.createLinearGradient(pad, h - pad, w - pad, pad);
+  grad.addColorStop(0, "#4f8cff");
+  grad.addColorStop(1, "#2dd4bf");
+  curveCtx.strokeStyle = grad;
+  curveCtx.lineWidth = 2.5;
+  curveCtx.beginPath();
+  const steps = 64;
+  for (let i = 0; i <= steps; i++) {
+    const x = i / steps;
+    let y = 0;
+    if (x > deadzone) {
+      const rescaled = (x - deadzone) / Math.max(0.001, 1 - deadzone);
+      y = Math.pow(rescaled, Math.max(0.2, Math.min(3.0, gamma)));
+    }
+    const cx = pad + x * pw;
+    const cy = h - pad - y * ph;
+    if (i === 0) curveCtx.moveTo(cx, cy);
+    else curveCtx.lineTo(cx, cy);
+  }
+  curveCtx.stroke();
+}
 
 const syncPressureCurve = () => {
+  if (!gammaInput || !deadzoneInput) return;
   const gamma = parseFloat(gammaInput.value);
   const deadzone = parseFloat(deadzoneInput.value);
-  gammaVal.textContent = gamma.toFixed(2);
-  deadzoneVal.textContent = deadzone.toFixed(2);
+  if (gammaVal) gammaVal.textContent = gamma.toFixed(2);
+  if (deadzoneVal) deadzoneVal.textContent = deadzone.toFixed(2);
+  drawPressureCurve(gamma, deadzone);
+  for (const btn of presetBtns) {
+    const bg = parseFloat(btn.dataset.gamma || "1");
+    const bd = parseFloat(btn.dataset.deadzone || "0.02");
+    btn.classList.toggle("active", Math.abs(gamma - bg) < 0.02 && Math.abs(deadzone - bd) < 0.005);
+  }
+  try {
+    localStorage.setItem(PRESSURE_CURVE_KEY, JSON.stringify({ gamma, deadzone }));
+  } catch (_) {}
   sendControl({ type: "set_pressure_curve", gamma, deadzone });
 };
+
+try {
+  const savedCurve = JSON.parse(localStorage.getItem(PRESSURE_CURVE_KEY) || "null");
+  if (savedCurve && gammaInput && deadzoneInput) {
+    if (Number.isFinite(savedCurve.gamma)) gammaInput.value = String(savedCurve.gamma);
+    if (Number.isFinite(savedCurve.deadzone)) deadzoneInput.value = String(savedCurve.deadzone);
+  }
+} catch (_) {}
+syncPressureCurve();
+
+for (const btn of presetBtns) {
+  btn.addEventListener("click", () => {
+    if (!gammaInput || !deadzoneInput) return;
+    gammaInput.value = btn.dataset.gamma || "1.0";
+    deadzoneInput.value = btn.dataset.deadzone || "0.02";
+    syncPressureCurve();
+  });
+}
 gammaInput?.addEventListener("input", syncPressureCurve);
 deadzoneInput?.addEventListener("input", syncPressureCurve);
 

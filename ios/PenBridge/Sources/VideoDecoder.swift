@@ -4,7 +4,8 @@ import Foundation
 import QuartzCore
 import UIKit
 
-/// Hardware-accelerated Annex-B H.264 decoder rendered via `AVSampleBufferDisplayLayer`.
+/// Hardware-accelerated Annex-B H.264 decoder rendered via `AVSampleBufferDisplayLayer`
+/// with bounded queue depth and automatic IDR flush on backlog.
 final class H264LayerView: UIView {
     override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
@@ -21,6 +22,12 @@ final class H264LayerView: UIView {
         }
         return AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
     }
+
+    // Backlog guard shared between `netQueue`, `decodeQueue`, and `main`.
+    private let queueLock = NSLock()
+    private var pendingFrames = 0
+    private var dropUntilIdr = false
+    private var layerReadySnapshot = true
 
     // Serialized exclusively on `decodeQueue`
     private let decodeQueue = DispatchQueue(label: "dev.penbridge.h264decode", qos: .userInteractive)
@@ -44,6 +51,12 @@ final class H264LayerView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func reset() {
+        queueLock.lock()
+        pendingFrames = 0
+        dropUntilIdr = false
+        layerReadySnapshot = true
+        queueLock.unlock()
+
         decodeQueue.async { [weak self] in
             guard let self else { return }
             self.hasKeyframe = false
@@ -65,17 +78,46 @@ final class H264LayerView: UIView {
 
     /// Consumes a `PBV1` packet (16-byte header + Annex-B H.264 access unit).
     func enqueuePBV1(_ packet: Data) {
-        decodeQueue.async { [weak self] in
-            self?.processPBV1(packet)
-        }
-    }
-
-    private func processPBV1(_ packet: Data) {
         guard packet.count > 16 else { return }
         let s = packet.startIndex
         guard packet[s] == 0x50, packet[s + 1] == 0x42, packet[s + 2] == 0x56, packet[s + 3] == 0x31 else { return }
+        let isIdr = (packet[s + 4] == 1)
 
-        let frameType = packet[s + 4]
+        queueLock.lock()
+        let depth = pendingFrames
+        let layerReady = layerReadySnapshot
+        if !isIdr && (dropUntilIdr || depth > 2 || !layerReady) {
+            dropUntilIdr = true
+            queueLock.unlock()
+            return
+        }
+        if isIdr {
+            dropUntilIdr = false
+        }
+        let flushBeforeEnqueue = isIdr && (depth > 1 || !layerReady)
+        pendingFrames = depth + 1
+        queueLock.unlock()
+
+        decodeQueue.async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.queueLock.lock()
+                self.pendingFrames = max(0, self.pendingFrames - 1)
+                self.queueLock.unlock()
+            }
+            self.processPBV1(packet, isIdr: isIdr, flushBeforeEnqueue: flushBeforeEnqueue)
+        }
+    }
+
+    private func processPBV1(_ packet: Data, isIdr: Bool, flushBeforeEnqueue: Bool) {
+        if !isIdr {
+            queueLock.lock()
+            let skip = dropUntilIdr
+            queueLock.unlock()
+            if skip { return }
+        }
+
+        let s = packet.startIndex
         let hdrW = UInt16(packet[s + 6]) | (UInt16(packet[s + 7]) << 8)
         let hdrH = UInt16(packet[s + 8]) | (UInt16(packet[s + 9]) << 8)
         if hdrW > 0, hdrH > 0 {
@@ -86,7 +128,7 @@ final class H264LayerView: UIView {
         let nals = splitAnnexBNals(payload)
 
         var avccData = Data()
-        var sawIdr = frameType == 1
+        var sawIdr = isIdr
         var paramsUpdated = false
 
         for nal in nals {
@@ -178,15 +220,35 @@ final class H264LayerView: UIView {
             if self.videoSize != targetSize {
                 self.videoSize = targetSize
             }
-            if self.displayLayer.status == .failed {
+
+            let layerBroken = self.displayLayer.status == .failed || self.displayLayer.requiresFlushToResumeDecoding
+            let needsFlush = layerBroken || flushBeforeEnqueue || !self.displayLayer.isReadyForMoreMediaData
+
+            if sawIdr {
+                if needsFlush {
+                    self.displayLayer.flush()
+                }
+            } else if needsFlush {
                 self.displayLayer.flush()
+                self.queueLock.lock()
+                self.dropUntilIdr = true
+                self.layerReadySnapshot = true
+                self.queueLock.unlock()
                 self.decodeQueue.async {
                     self.hasKeyframe = false
                 }
-                self.onStatus?("Decoder reset, waiting for keyframe...")
+                self.onStatus?("Catching up to keyframe...")
                 return
             }
+
             self.displayLayer.enqueue(sampleBuf)
+
+            let readyAfter = self.displayLayer.isReadyForMoreMediaData
+                && self.displayLayer.status != .failed
+                && !self.displayLayer.requiresFlushToResumeDecoding
+            self.queueLock.lock()
+            self.layerReadySnapshot = readyAfter
+            self.queueLock.unlock()
 
             if !self.hasRenderedFrame {
                 self.hasRenderedFrame = true

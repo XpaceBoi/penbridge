@@ -159,13 +159,23 @@ pub fn detect_best_encoder(preferred: Option<EncoderKind>, allow_ffmpeg: bool) -
 
 #[allow(dead_code)]
 pub fn build_gst_args(cfg: &PipelineConfig, encoder: EncoderKind) -> Vec<String> {
-    build_gst_args_with_converter(cfg, encoder, false)
+    build_gst_args_with_options(cfg, encoder, false, false)
 }
 
+#[allow(dead_code)]
 pub fn build_gst_args_with_converter(
     cfg: &PipelineConfig,
     encoder: EncoderKind,
     use_vapostproc: bool,
+) -> Vec<String> {
+    build_gst_args_with_options(cfg, encoder, use_vapostproc, false)
+}
+
+pub fn build_gst_args_with_options(
+    cfg: &PipelineConfig,
+    encoder: EncoderKind,
+    use_vapostproc: bool,
+    use_videorate: bool,
 ) -> Vec<String> {
     let mut args = vec!["-q".to_string()];
 
@@ -178,6 +188,14 @@ pub fn build_gst_args_with_converter(
             "do-timestamp=true".into(),
             "keepalive-time=250".into(),
         ]);
+        if use_videorate {
+            args.extend([
+                "!".into(),
+                "videorate".into(),
+                "drop-only=true".into(),
+                format!("max-rate={}", cfg.fps.max(1)),
+            ]);
+        }
     } else if cfg.use_ximagesrc {
         args.extend([
             "ximagesrc".into(),
@@ -212,7 +230,8 @@ pub fn build_gst_args_with_converter(
         "!".into(),
     ]);
 
-    let keyint = (cfg.fps * 2).max(30);
+    // 1-second IDR cadence so USB/client queue jumps recover within <= 1s.
+    let keyint = cfg.fps.max(30);
     match encoder {
         EncoderKind::Va => {
             args.extend([
@@ -343,7 +362,8 @@ pub fn spawn_gst_pipeline(cfg: &PipelineConfig) -> Result<(Child, EncoderKind), 
     }
 
     let use_gpu_vpp = probe_va_gpu_convert(encoder);
-    let args = build_gst_args_with_converter(cfg, encoder, use_gpu_vpp);
+    let use_videorate = cfg.pipewire_fd.is_some() && gst_element_available("videorate");
+    let args = build_gst_args_with_options(cfg, encoder, use_gpu_vpp, use_videorate);
     let child = Command::new("gst-launch-1.0")
         .args(&args)
         .stdout(Stdio::piped())
@@ -425,5 +445,20 @@ mod tests {
         let x264 = build_gst_args_with_converter(&PipelineConfig::default(), EncoderKind::X264, true);
         assert!(x264.contains(&"videoconvert".to_string()));
         assert!(!x264.contains(&"vapostproc".to_string()));
+    }
+
+    #[test]
+    fn inserts_videorate_cap_for_pipewire_and_uses_1s_idr_cadence() {
+        let pw_cfg = PipelineConfig {
+            pipewire_fd: Some(7),
+            pipewire_node_id: Some(42),
+            fps: 60,
+            ..Default::default()
+        };
+        let args = build_gst_args_with_options(&pw_cfg, EncoderKind::Va, true, true);
+        assert!(args.contains(&"videorate".to_string()));
+        assert!(args.contains(&"drop-only=true".to_string()));
+        assert!(args.contains(&"max-rate=60".to_string()));
+        assert!(args.contains(&"key-int-max=60".to_string()));
     }
 }

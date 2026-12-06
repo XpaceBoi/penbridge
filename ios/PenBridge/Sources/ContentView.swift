@@ -1,5 +1,86 @@
 import SwiftUI
 
+private struct PressureCurveGraph: View {
+    let gamma: Double
+    let deadzone: Double
+    let liveRawPressure: Double
+
+    private func evaluate(_ raw: Double) -> Double {
+        let clamped = max(0.0, min(1.0, raw))
+        let dz = max(0.0, min(0.4, deadzone))
+        if clamped <= dz { return 0.0 }
+        let rescaled = (clamped - dz) / max(0.001, 1.0 - dz)
+        return max(0.0, min(1.0, pow(rescaled, max(0.2, min(3.0, gamma)))))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(red: 0.05, green: 0.07, blue: 0.11))
+
+                // Subtle 4x4 grid
+                Path { p in
+                    for i in 1..<4 {
+                        let fx = w * CGFloat(i) / 4.0
+                        let fy = h * CGFloat(i) / 4.0
+                        p.move(to: CGPoint(x: fx, y: 0))
+                        p.addLine(to: CGPoint(x: fx, y: h))
+                        p.move(to: CGPoint(x: 0, y: fy))
+                        p.addLine(to: CGPoint(x: w, y: fy))
+                    }
+                }
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+
+                // Linear reference diagonal
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: h))
+                    p.addLine(to: CGPoint(x: w, y: 0))
+                }
+                .stroke(Color.white.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+
+                // Active pressure curve
+                Path { p in
+                    let steps = 48
+                    for i in 0...steps {
+                        let xNorm = Double(i) / Double(steps)
+                        let yNorm = evaluate(xNorm)
+                        let pt = CGPoint(x: CGFloat(xNorm) * w, y: (1.0 - CGFloat(yNorm)) * h)
+                        if i == 0 {
+                            p.move(to: pt)
+                        } else {
+                            p.addLine(to: pt)
+                        }
+                    }
+                }
+                .stroke(
+                    LinearGradient(colors: [.blue, .teal], startPoint: .bottomLeading, endPoint: .topTrailing),
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                )
+
+                // Live Apple Pencil dot
+                if liveRawPressure > 0 {
+                    let out = evaluate(liveRawPressure)
+                    Circle()
+                        .fill(Color.teal)
+                        .frame(width: 9, height: 9)
+                        .position(
+                            x: CGFloat(liveRawPressure) * w,
+                            y: (1.0 - CGFloat(out)) * h
+                        )
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+        }
+        .frame(height: 120)
+    }
+}
+
 struct ContentView: View {
     @StateObject private var usb = UsbBridgeServer()
     @State private var showSidebar = true
@@ -10,6 +91,8 @@ struct ContentView: View {
 
     @AppStorage("gestureProfile") private var gestureProfile: Int = 0
     @AppStorage("gestureSensitivity") private var gestureSensitivity: Double = 1.0
+    @AppStorage("pressureGamma") private var pressureGamma: Double = 1.0
+    @AppStorage("pressureDeadzone") private var pressureDeadzone: Double = 0.02
     @AppStorage("tipTrailEnabled") private var tipTrailEnabled: Bool = true
     @AppStorage("allowTouchDraw") private var allowTouchDraw: Bool = false
     @AppStorage("palmCooldownMs") private var palmCooldownMs: Double = 100
@@ -23,6 +106,8 @@ struct ContentView: View {
                 usb: usb,
                 gestureProfile: UInt8(clamping: gestureProfile),
                 gestureSensitivity: gestureSensitivity,
+                pressureGamma: pressureGamma,
+                pressureDeadzone: pressureDeadzone,
                 tipTrailEnabled: tipTrailEnabled,
                 allowTouchDraw: allowTouchDraw,
                 palmCooldownMs: palmCooldownMs,
@@ -95,6 +180,31 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 Form {
+                    Section("Apple Pencil Pressure Curve") {
+                        PressureCurveGraph(
+                            gamma: pressureGamma,
+                            deadzone: pressureDeadzone,
+                            liveRawPressure: usb.rawPressure
+                        )
+                        .padding(.vertical, 4)
+
+                        HStack(spacing: 8) {
+                            presetButton("Soft", gamma: 0.65, deadzone: 0.01)
+                            presetButton("Linear", gamma: 1.0, deadzone: 0.02)
+                            presetButton("Firm", gamma: 1.6, deadzone: 0.05)
+                        }
+
+                        VStack(alignment: .leading) {
+                            Text("Gamma: \(String(format: "%.2f", pressureGamma))")
+                            Slider(value: $pressureGamma, in: 0.3...2.5, step: 0.05)
+                        }
+
+                        VStack(alignment: .leading) {
+                            Text("Deadzone: \(String(format: "%.2f", pressureDeadzone))")
+                            Slider(value: $pressureDeadzone, in: 0.0...0.25, step: 0.01)
+                        }
+                    }
+
                     Section("Touch Gestures") {
                         Picker("Touch Gesture Mode", selection: $gestureProfile) {
                             Text("Desktop / All Apps (Tap, Scroll, Zoom)").tag(0)
@@ -146,6 +256,17 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func presetButton(_ title: String, gamma: Double, deadzone: Double) -> some View {
+        let isSelected = abs(pressureGamma - gamma) < 0.02 && abs(pressureDeadzone - deadzone) < 0.005
+        Button(title) {
+            pressureGamma = gamma
+            pressureDeadzone = deadzone
+        }
+        .buttonStyle(.bordered)
+        .tint(isSelected ? .teal : .secondary)
     }
 
     private func showGestureFeedback(_ label: String?) {

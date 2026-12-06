@@ -20,11 +20,13 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
     weak var videoView: H264LayerView?
 
     var onPacket: ((PenPacket) -> Void)?
-    var onPressurePreview: ((Double) -> Void)?
+    var onPressurePreview: ((Double, Double) -> Void)?
     var onGestureFeedback: ((String?) -> Void)?
 
     var gestureProfile: UInt8 = 0 // 0=universal, 1=tablet, 2=keys
     var gestureSensitivity: Double = 1.0
+    var pressureGamma: Double = 1.0
+    var pressureDeadzone: Double = 0.02
     var tipTrailEnabled: Bool = true {
         didSet {
             if !tipTrailEnabled { clearTipTrail() }
@@ -186,7 +188,7 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
             penActive = false
             lastPenSeenAt = now
             lastTipPoint = nil
-            onPressurePreview?(0)
+            onPressurePreview?(0, 0)
             forwardPencil(pencilTouches, event: event, kind: .penUp)
         }
 
@@ -194,7 +196,7 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
         if !directTouches.isEmpty {
             if allowTouchDraw && touchesMap.isEmpty {
                 lastTipPoint = nil
-                onPressurePreview?(0)
+                onPressurePreview?(0, 0)
                 forwardPencil(directTouches, event: event, kind: .penUp)
             } else {
                 for t in directTouches {
@@ -211,7 +213,7 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
             penActive = false
             lastPenSeenAt = now
             lastTipPoint = nil
-            onPressurePreview?(0)
+            onPressurePreview?(0, 0)
             forwardPencil(pencilTouches, event: event, kind: .penUp)
         }
 
@@ -225,6 +227,18 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
 
     // MARK: - Pencil Forwarding & Instant Tip Trail
 
+    private func applyPressureCurve(_ raw: Double) -> Float {
+        let clamped = max(0.0, min(1.0, raw))
+        let dz = max(0.0, min(0.4, pressureDeadzone))
+        if clamped <= dz {
+            return 0
+        }
+        let rescaled = (clamped - dz) / max(0.001, 1.0 - dz)
+        let g = max(0.2, min(3.0, pressureGamma))
+        let curved = pow(rescaled, g)
+        return Float(max(0.001, min(1.0, curved)))
+    }
+
     private func forwardPencil(_ touches: Set<UITouch>, event: UIEvent?, kind: PenInputKind) {
         for touch in touches {
             let samples = event?.coalescedTouches(for: touch) ?? [touch]
@@ -232,12 +246,16 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
                 let pt = s.location(in: self)
                 let (xn, yn) = mapPoint(pt)
                 let maxForce = max(0.01, s.maximumPossibleForce)
+                let rawForce: Double
                 let pressure: Float
                 if kind == .penUp {
+                    rawForce = 0
                     pressure = 0
                 } else if s.type == .pencil && s.maximumPossibleForce > 0 {
-                    pressure = Float(min(1, s.force / maxForce))
+                    rawForce = min(1.0, Double(s.force / maxForce))
+                    pressure = applyPressureCurve(rawForce)
                 } else {
+                    rawForce = 0.5
                     pressure = 0.5
                 }
                 let tiltDeg = s.type == .pencil
@@ -246,7 +264,7 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
                 let k: PenInputKind = (idx == 0) ? kind : (kind == .penDown ? .penMove : kind)
 
                 if idx == samples.count - 1 {
-                    onPressurePreview?(Double(pressure))
+                    onPressurePreview?(rawForce, Double(pressure))
                 }
                 if tipTrailEnabled && (k == .penDown || k == .penMove) {
                     appendTipTrailSegment(to: pt, pressure: CGFloat(pressure), breakStroke: k == .penDown)
@@ -617,6 +635,8 @@ struct TabletStageRepresentable: UIViewRepresentable {
     @ObservedObject var usb: UsbBridgeServer
     var gestureProfile: UInt8
     var gestureSensitivity: Double
+    var pressureGamma: Double
+    var pressureDeadzone: Double
     var tipTrailEnabled: Bool
     var allowTouchDraw: Bool
     var palmCooldownMs: Double
@@ -672,8 +692,8 @@ struct TabletStageRepresentable: UIViewRepresentable {
         touchView.onPacket = { pkt in
             usb.send(pkt)
         }
-        touchView.onPressurePreview = { p in
-            usb.updatePressurePreview(p)
+        touchView.onPressurePreview = { raw, curved in
+            usb.updatePressurePreview(raw: raw, curved: curved)
         }
         touchView.onGestureFeedback = onGestureFeedback
 
@@ -686,6 +706,8 @@ struct TabletStageRepresentable: UIViewRepresentable {
         guard let touchView = context.coordinator.touchView else { return }
         touchView.gestureProfile = gestureProfile
         touchView.gestureSensitivity = gestureSensitivity
+        touchView.pressureGamma = pressureGamma
+        touchView.pressureDeadzone = pressureDeadzone
         touchView.tipTrailEnabled = tipTrailEnabled
         touchView.allowTouchDraw = allowTouchDraw
         touchView.palmCooldownSec = max(0, palmCooldownMs / 1000.0)

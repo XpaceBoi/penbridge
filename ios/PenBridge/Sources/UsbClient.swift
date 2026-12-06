@@ -8,6 +8,7 @@ final class UsbBridgeServer: ObservableObject {
     @Published var statusText = "Waiting for USB (usbmuxd:9473)..."
     @Published var fps: Double = 0
     @Published var pressure: Double = 0
+    @Published var rawPressure: Double = 0
 
     var onVideoFrame: ((Data) -> Void)?
     var onResetVideo: (() -> Void)?
@@ -64,26 +65,17 @@ final class UsbBridgeServer: ObservableObject {
     }
 
     func send(_ packet: PenPacket) {
-        if packet.kind == .penDown || packet.kind == .penMove || packet.kind == .penUp {
-            let p = packet.kind == .penUp ? 0.0 : Double(packet.pressure)
-            let now = CACurrentMediaTime()
-            if packet.kind == .penUp || now - lastPressureUiAt >= 0.033 {
-                lastPressureUiAt = now
-                DispatchQueue.main.async {
-                    self.pressure = p
-                }
-            }
-        }
         guard let conn = activeConnection else { return }
         conn.send(content: packet.encode(), completion: .contentProcessed { _ in })
     }
 
-    func updatePressurePreview(_ value: Double) {
+    func updatePressurePreview(raw: Double, curved: Double) {
         let now = CACurrentMediaTime()
-        if value == 0 || now - lastPressureUiAt >= 0.033 {
+        if (raw == 0 && curved == 0) || now - lastPressureUiAt >= 0.033 {
             lastPressureUiAt = now
             DispatchQueue.main.async {
-                self.pressure = value
+                self.rawPressure = raw
+                self.pressure = curved
             }
         }
     }
@@ -105,6 +97,7 @@ final class UsbBridgeServer: ObservableObject {
                         self.isConnected = false
                         self.fps = 0
                         self.pressure = 0
+                        self.rawPressure = 0
                         self.statusText = "Waiting for USB (usbmuxd:9473)..."
                         self.onResetVideo?()
                     }
@@ -118,7 +111,7 @@ final class UsbBridgeServer: ObservableObject {
     }
 
     private func readLoop(_ conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 262144) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let data, !data.isEmpty {
                 self.rxBuffer.append(data)
