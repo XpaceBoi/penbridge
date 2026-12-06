@@ -124,6 +124,7 @@ async fn poll_once(
             let _ = input_tx.send(InputEventMessage::Packet(pkt)).await;
         }
     }
+    let _ = input_tx.send(InputEventMessage::ReleaseAll).await;
     writer_task.abort();
     println!("[usb] Disconnected from iPad USB device_id={device_id}");
     Ok(())

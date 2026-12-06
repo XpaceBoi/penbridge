@@ -1,5 +1,6 @@
 //! Virtual keyboard & relative wheel device for Express Key shortcuts and iPad touch gestures.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use penbridge_proto::{GestureKind, InputKind, KeyAction, PenPacket, PenTool};
@@ -13,6 +14,7 @@ const ROTATE_START_THETA: f32 = -std::f32::consts::FRAC_PI_2;
 
 pub struct VirtualKeyboard<E: EventEmitter = UinputDevice> {
     emitter: E,
+    held_keys: BTreeSet<u16>,
     gesture_ctrl_held: bool,
     gesture_shift_held: bool,
     gesture_space_held: bool,
@@ -28,19 +30,16 @@ impl VirtualKeyboard<UinputDevice> {
     pub fn create() -> io::Result<Self> {
         let dev = UinputDevice::open()?;
         dev.set_evbit(EV_KEY)?;
-        dev.set_evbit(EV_REL)?;
         dev.set_evbit(EV_SYN)?;
 
         for key in ALL_SUPPORTED_KEYS {
             dev.set_keybit(*key)?;
         }
-        for rel in [REL_WHEEL, REL_HWHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES] {
-            dev.set_relbit(rel)?;
-        }
 
         dev.create("PenBridge Virtual Keys", 0x056a, 0x5043)?;
         Ok(Self {
             emitter: dev,
+            held_keys: BTreeSet::new(),
             gesture_ctrl_held: false,
             gesture_shift_held: false,
             gesture_space_held: false,
@@ -54,11 +53,18 @@ impl VirtualKeyboard<UinputDevice> {
     }
 }
 
+impl<E: EventEmitter> Drop for VirtualKeyboard<E> {
+    fn drop(&mut self) {
+        let _ = self.release_all_keys();
+    }
+}
+
 impl<E: EventEmitter> VirtualKeyboard<E> {
     #[cfg(test)]
     pub fn with_emitter(emitter: E) -> Self {
         Self {
             emitter,
+            held_keys: BTreeSet::new(),
             gesture_ctrl_held: false,
             gesture_shift_held: false,
             gesture_space_held: false,
@@ -74,6 +80,50 @@ impl<E: EventEmitter> VirtualKeyboard<E> {
     #[cfg(test)]
     pub fn handle_gesture(&mut self, pkt: &PenPacket) -> io::Result<()> {
         self.handle_gesture_with_devices::<E, E>(pkt, None, None)
+    }
+
+    pub fn has_active_gesture(&self) -> bool {
+        self.active_tablet_gesture.is_some()
+            || self.gesture_ctrl_held
+            || self.gesture_shift_held
+            || self.gesture_space_held
+    }
+
+    pub fn release_all_keys(&mut self) -> io::Result<()> {
+        self.gesture_ctrl_held = false;
+        self.gesture_shift_held = false;
+        self.gesture_space_held = false;
+        self.active_tablet_gesture = None;
+        self.rotate_theta = ROTATE_START_THETA;
+        self.key_rotate_accum = 0;
+        self.key_zoom_accum = 0;
+
+        if self.held_keys.is_empty() {
+            return Ok(());
+        }
+        let codes: Vec<u16> = self.held_keys.iter().copied().collect();
+        self.held_keys.clear();
+        let mut events: Vec<InputEvent> = codes
+            .into_iter()
+            .map(|c| InputEvent::new(EV_KEY, c, 0))
+            .collect();
+        events.push(InputEvent::syn());
+        self.emitter.emit(&events)
+    }
+
+    pub fn release_all_with_devices<T: EventEmitter, M: EventEmitter>(
+        &mut self,
+        tablet: Option<&mut VirtualTablet<T>>,
+        mouse: Option<&mut VirtualMouse<M>>,
+    ) -> io::Result<()> {
+        self.release_all_keys()?;
+        if let Some(t) = tablet {
+            t.release_all()?;
+        }
+        if let Some(m) = mouse {
+            m.release_all()?;
+        }
+        Ok(())
     }
 
     pub fn release_active_gesture<T: EventEmitter, M: EventEmitter>(
@@ -101,14 +151,29 @@ impl<E: EventEmitter> VirtualKeyboard<E> {
         if self.gesture_space_held != space {
             events.push(InputEvent::new(EV_KEY, KEY_SPACE, i32::from(space)));
             self.gesture_space_held = space;
+            if space {
+                self.held_keys.insert(KEY_SPACE);
+            } else {
+                self.held_keys.remove(&KEY_SPACE);
+            }
         }
         if self.gesture_shift_held != shift {
             events.push(InputEvent::new(EV_KEY, KEY_LEFTSHIFT, i32::from(shift)));
             self.gesture_shift_held = shift;
+            if shift {
+                self.held_keys.insert(KEY_LEFTSHIFT);
+            } else {
+                self.held_keys.remove(&KEY_LEFTSHIFT);
+            }
         }
         if self.gesture_ctrl_held != ctrl {
             events.push(InputEvent::new(EV_KEY, KEY_LEFTCTRL, i32::from(ctrl)));
             self.gesture_ctrl_held = ctrl;
+            if ctrl {
+                self.held_keys.insert(KEY_LEFTCTRL);
+            } else {
+                self.held_keys.remove(&KEY_LEFTCTRL);
+            }
         }
         if !events.is_empty() {
             events.push(InputEvent::syn());
@@ -139,6 +204,9 @@ impl<E: EventEmitter> VirtualKeyboard<E> {
             }
             GestureKind::GestureEnd => self.release_active_gesture(tablet, mouse),
             GestureKind::CursorMove => {
+                if self.has_active_gesture() {
+                    self.release_active_gesture(tablet, mouse.as_deref_mut())?;
+                }
                 if let Some(m) = mouse {
                     m.move_abs(pkt.x_norm, pkt.y_norm)
                 } else {
@@ -506,8 +574,14 @@ impl<E: EventEmitter> VirtualKeyboard<E> {
     fn press_keys(&mut self, codes: &[u16], down: bool) -> io::Result<()> {
         let val = i32::from(down);
         let mut events: Vec<InputEvent> = if down {
+            for &c in codes {
+                self.held_keys.insert(c);
+            }
             codes.iter().map(|&c| InputEvent::new(EV_KEY, c, val)).collect()
         } else {
+            for &c in codes {
+                self.held_keys.remove(&c);
+            }
             codes.iter().rev().map(|&c| InputEvent::new(EV_KEY, c, val)).collect()
         };
         events.push(InputEvent::syn());
@@ -827,5 +901,38 @@ mod tests {
             None,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn release_all_keys_clears_latched_modifiers_and_cursor_move_clears_active_gesture() {
+        use super::super::tablet::OutputGeometry;
+
+        let mut kb = VirtualKeyboard::with_emitter(MockEmitter::default());
+        let mut tablet = VirtualTablet::with_emitter(MockTabletEmitter::default(), OutputGeometry::default());
+        let mut mouse = VirtualMouse::with_emitter(MockEmitter::default());
+
+        // Latch Ctrl + Space via Express Keys + start a Zoom gesture
+        kb.handle_named_chord(&["Alt".into()], "down").unwrap();
+        kb.handle_gesture_with_devices(&gesture_pkt(GestureKind::Zoom, 0, 0, 20), Some(&mut tablet), Some(&mut mouse))
+            .unwrap();
+        assert!(kb.has_active_gesture());
+
+        // CursorMove immediately releases active gesture Ctrl
+        kb.handle_gesture_with_devices(&gesture_pkt(GestureKind::CursorMove, 0, 0, 0), Some(&mut tablet), Some(&mut mouse))
+            .unwrap();
+        assert!(!kb.has_active_gesture());
+        assert!(kb.emitter.events.contains(&InputEvent::new(EV_KEY, KEY_LEFTCTRL, 0)));
+
+        // Re-hold Shift + Space gesture, then call release_all_keys -> clears both held Alt and gesture Shift/Space
+        kb.handle_gesture_with_devices(&gesture_pkt(GestureKind::Rotate, 0, 50, 0), Some(&mut tablet), Some(&mut mouse))
+            .unwrap();
+        kb.emitter.events.clear();
+        kb.release_all_with_devices(Some(&mut tablet), Some(&mut mouse)).unwrap();
+
+        assert!(!kb.has_active_gesture());
+        assert!(kb.held_keys.is_empty());
+        assert!(kb.emitter.events.contains(&InputEvent::new(EV_KEY, KEY_LEFTALT, 0)));
+        assert!(kb.emitter.events.contains(&InputEvent::new(EV_KEY, KEY_LEFTSHIFT, 0)));
+        assert!(kb.emitter.events.contains(&InputEvent::new(EV_KEY, KEY_SPACE, 0)));
     }
 }

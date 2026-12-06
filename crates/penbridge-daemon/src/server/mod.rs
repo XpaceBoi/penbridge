@@ -33,6 +33,7 @@ pub enum InputEventMessage {
     KeyChord { keys: Vec<String>, action: String },
     PressureCurve { gamma: f32, deadzone: f32 },
     RequestKeyframe,
+    ReleaseAll,
 }
 
 #[derive(Debug, Clone)]
@@ -313,6 +314,7 @@ where
         }
     }
 
+    let _ = state.input_tx.send(InputEventMessage::ReleaseAll).await;
     writer.abort();
 }
 

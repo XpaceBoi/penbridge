@@ -253,6 +253,29 @@ impl<E: EventEmitter> VirtualTablet<E> {
         }
         Ok(())
     }
+
+    pub fn release_all(&mut self) -> io::Result<()> {
+        let mut events = Vec::with_capacity(6);
+        events.push(InputEvent::new(EV_ABS, ABS_PRESSURE, 0));
+        events.push(InputEvent::new(EV_ABS, ABS_DISTANCE, ABS_HOVER_DISTANCE));
+        if self.touch_down {
+            events.push(InputEvent::new(EV_KEY, BTN_TOUCH, 0));
+            self.touch_down = false;
+        }
+        if self.stylus1 {
+            events.push(InputEvent::new(EV_KEY, BTN_STYLUS, 0));
+            self.stylus1 = false;
+        }
+        if self.stylus2 {
+            events.push(InputEvent::new(EV_KEY, BTN_STYLUS2, 0));
+            self.stylus2 = false;
+        }
+        if let Some(prev) = self.active_tool.take() {
+            events.push(InputEvent::new(EV_KEY, tool_code(prev), 0));
+        }
+        events.push(InputEvent::syn());
+        self.emitter.emit(&events)
+    }
 }
 
 fn tool_code(tool: PenTool) -> u16 {
@@ -499,5 +522,32 @@ mod tests {
 
         let stay_hover_up = &tablet.emitter.batches[2];
         assert!(!stay_hover_up.contains(&InputEvent::new(EV_KEY, BTN_TOOL_PEN, 0)));
+    }
+
+    #[test]
+    fn release_all_drops_active_stylus_touch_buttons_and_tool() {
+        let mut tablet = VirtualTablet::with_emitter(MockEmitter::default(), OutputGeometry::default());
+        tablet
+            .handle_packet(&PenPacket {
+                kind: InputKind::PenDown,
+                tool: PenTool::Pen,
+                buttons: 0b111,
+                flags: 0,
+                x_norm: 0.5,
+                y_norm: 0.5,
+                pressure: 0.7,
+                tilt_x: 0,
+                tilt_y: 0,
+                seq: 1,
+            })
+            .unwrap();
+
+        tablet.release_all().unwrap();
+        let released = tablet.emitter.batches.last().unwrap();
+        assert!(released.contains(&InputEvent::new(EV_ABS, ABS_PRESSURE, 0)));
+        assert!(released.contains(&InputEvent::new(EV_KEY, BTN_TOUCH, 0)));
+        assert!(released.contains(&InputEvent::new(EV_KEY, BTN_STYLUS, 0)));
+        assert!(released.contains(&InputEvent::new(EV_KEY, BTN_STYLUS2, 0)));
+        assert!(released.contains(&InputEvent::new(EV_KEY, BTN_TOOL_PEN, 0)));
     }
 }

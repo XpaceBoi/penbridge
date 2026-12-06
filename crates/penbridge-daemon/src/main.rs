@@ -365,43 +365,70 @@ async fn main() {
     println!("\n{}\n", render_qr_terminal(&primary_https_url));
     let _ = std::io::stdout().flush();
 
-    // Input processing task
-    tokio::task::spawn_blocking(move || {
-        while let Some(msg) = input_rx.blocking_recv() {
-            match msg {
-                InputEventMessage::Packet(pkt) => match pkt.kind {
-                    InputKind::PenMove | InputKind::PenDown | InputKind::PenUp | InputKind::PenHover => {
-                        if pkt.kind == InputKind::PenDown {
-                            if let Some(ref mut k) = keyboard {
-                                let _ = k.release_active_gesture(tablet.as_mut(), mouse.as_mut());
+    // Input processing task with 900ms idle watchdog so held gesture modifiers never get stuck.
+    tokio::spawn(async move {
+        loop {
+            match tokio::time::timeout(Duration::from_millis(900), input_rx.recv()).await {
+                Ok(Some(msg)) => match msg {
+                    InputEventMessage::Packet(pkt) => match pkt.kind {
+                        InputKind::PenMove | InputKind::PenDown | InputKind::PenUp | InputKind::PenHover => {
+                            if pkt.kind == InputKind::PenDown {
+                                if let Some(ref mut k) = keyboard {
+                                    let _ = k.release_active_gesture(tablet.as_mut(), mouse.as_mut());
+                                }
+                            }
+                            if let Some(ref mut t) = tablet {
+                                let _ = t.handle_packet(&pkt);
                             }
                         }
+                        InputKind::GestureAction => {
+                            if let Some(ref mut k) = keyboard {
+                                let _ = k.handle_gesture_with_devices(&pkt, tablet.as_mut(), mouse.as_mut());
+                            }
+                        }
+                        InputKind::KeyChord => {
+                            if let Some(ref mut k) = keyboard {
+                                let _ = k.handle_binary_key_chord(&pkt);
+                            }
+                        }
+                    },
+                    InputEventMessage::KeyChord { keys, action } => {
+                        if let Some(ref mut k) = keyboard {
+                            let _ = k.handle_named_chord(&keys, &action);
+                        }
+                    }
+                    InputEventMessage::PressureCurve { gamma, deadzone } => {
                         if let Some(ref mut t) = tablet {
-                            let _ = t.handle_packet(&pkt);
+                            t.set_pressure_curve(gamma, deadzone);
                         }
                     }
-                    InputKind::GestureAction => {
+                    InputEventMessage::RequestKeyframe => {}
+                    InputEventMessage::ReleaseAll => {
                         if let Some(ref mut k) = keyboard {
-                            let _ = k.handle_gesture_with_devices(&pkt, tablet.as_mut(), mouse.as_mut());
-                        }
-                    }
-                    InputKind::KeyChord => {
-                        if let Some(ref mut k) = keyboard {
-                            let _ = k.handle_binary_key_chord(&pkt);
+                            let _ = k.release_all_with_devices(tablet.as_mut(), mouse.as_mut());
+                        } else {
+                            if let Some(ref mut t) = tablet {
+                                let _ = t.release_all();
+                            }
+                            if let Some(ref mut m) = mouse {
+                                let _ = m.release_all();
+                            }
                         }
                     }
                 },
-                InputEventMessage::KeyChord { keys, action } => {
+                Ok(None) => {
                     if let Some(ref mut k) = keyboard {
-                        let _ = k.handle_named_chord(&keys, &action);
+                        let _ = k.release_all_with_devices(tablet.as_mut(), mouse.as_mut());
+                    }
+                    break;
+                }
+                Err(_) => {
+                    if keyboard.as_ref().is_some_and(|k| k.has_active_gesture()) {
+                        if let Some(ref mut k) = keyboard {
+                            let _ = k.release_active_gesture(tablet.as_mut(), mouse.as_mut());
+                        }
                     }
                 }
-                InputEventMessage::PressureCurve { gamma, deadzone } => {
-                    if let Some(ref mut t) = tablet {
-                        t.set_pressure_curve(gamma, deadzone);
-                    }
-                }
-                InputEventMessage::RequestKeyframe => {}
             }
         }
     });
