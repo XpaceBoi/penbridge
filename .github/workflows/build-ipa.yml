@@ -1,0 +1,41 @@
+name: Build iPadOS IPA (Phase 2)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/**"
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios/PenBridge
+        run: xcodegen generate
+
+      - name: Build Unsigned IPA for Sideloading (SideStore / AltServer-Linux)
+        working-directory: ios/PenBridge
+        run: |
+          xcodebuild -project PenBridge.xcodeproj \
+            -scheme PenBridge \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath build
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/PenBridge.app Payload/
+          zip -r PenBridge-unsigned.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PenBridge-unsigned-ipa
+          path: ios/PenBridge/PenBridge-unsigned.ipa

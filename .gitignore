@@ -1,0 +1,7 @@
+/target/
+**/node_modules/
+ios/PenBridge/build/
+ios/PenBridge/Payload/
+ios/PenBridge/*.ipa
+ios/PenBridge/PenBridge.xcodeproj/
+.DS_Store

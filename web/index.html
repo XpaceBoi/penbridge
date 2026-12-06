@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0b0d12" />
+  <title>PenBridge</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main id="stage">
+    <canvas id="video-canvas"></canvas>
+    <canvas id="tip-overlay"></canvas>
+
+    <div id="hud-pill" class="hud-pill">
+      <span id="status-dot" class="dot offline"></span>
+      <span id="status-text">Connecting...</span>
+      <span id="telemetry" class="telemetry">-- fps · -- ms</span>
+      <div class="pressure-meter" title="Apple Pencil pressure">
+        <div id="pressure-fill" class="pressure-fill"></div>
+      </div>
+      <button id="btn-toggle-sidebar" class="hud-btn" type="button" title="Toggle Shortcut Sidebar">Keys</button>
+      <button id="btn-settings" class="hud-btn" type="button" title="Settings">⚙</button>
+      <button id="btn-fullscreen" class="hud-btn" type="button" title="Fullscreen">⛶</button>
+    </div>
+
+    <aside id="shortcut-sidebar" class="sidebar left" aria-label="Shortcut Sidebar">
+      <div class="sidebar-header">
+        <span>Express Keys</span>
+        <button id="btn-flip-side" class="mini-btn" type="button" title="Dock Left/Right">⇄</button>
+      </div>
+      <div id="sidebar-keys" class="sidebar-keys"></div>
+      <div class="sidebar-footer">
+        <button id="btn-edit-keys" class="mini-btn wide" type="button">Customize</button>
+      </div>
+    </aside>
+
+    <section id="settings-drawer" class="drawer hidden" aria-label="Tablet Settings">
+      <div class="drawer-card">
+        <div class="drawer-header">
+          <h2>PenBridge Settings</h2>
+          <button id="btn-close-settings" class="mini-btn">✕</button>
+        </div>
+        <div class="setting-row">
+          <label for="opt-gamma">Pressure Curve (Gamma): <strong id="val-gamma">1.0</strong></label>
+          <input id="opt-gamma" type="range" min="0.4" max="2.4" step="0.05" value="1.0" />
+        </div>
+        <div class="setting-row">
+          <label for="opt-deadzone">Pressure Deadzone: <strong id="val-deadzone">0.02</strong></label>
+          <input id="opt-deadzone" type="range" min="0.0" max="0.2" step="0.01" value="0.02" />
+        </div>
+        <div class="setting-row row-inline">
+          <label for="opt-tip-trail">Instant Tip Trail (Low-Latency Preview)</label>
+          <input id="opt-tip-trail" type="checkbox" checked />
+        </div>
+        <div class="setting-row row-inline">
+          <label for="opt-touch-draw">Allow Finger Drawing (without Pencil)</label>
+          <input id="opt-touch-draw" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <label for="opt-gesture-speed">Gesture Speed: <strong id="val-gesture-speed">1.00×</strong></label>
+          <input id="opt-gesture-speed" type="range" min="0.3" max="2.0" step="0.05" value="1.0" />
+        </div>
+        <div class="setting-row row-inline">
+          <label for="opt-gesture-profile">Touch Gesture Mode</label>
+          <select id="opt-gesture-profile">
+            <option value="universal" selected>Desktop / All Apps (Tap, Scroll, Zoom)</option>
+            <option value="tablet">Tablet Canvas (Krita Space+Drag)</option>
+            <option value="keys">Shortcut Keys (+/- &amp; 4/6)</option>
+          </select>
+        </div>
+        <div class="setting-row row-inline">
+          <label for="opt-palm-ms">Palm Rejection Cooldown (ms)</label>
+          <input id="opt-palm-ms" type="number" min="0" max="1000" step="50" value="350" />
+        </div>
+        <div class="setting-row">
+          <p class="hint" id="host-info">Host: awaiting handshake...</p>
+          <p class="hint">Tip: In Safari, tap Share → <strong>Add to Home Screen</strong> for distraction-free fullscreen drawing.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="key-editor-modal" class="drawer hidden" aria-label="Customize Express Keys">
+      <div class="drawer-card">
+        <div class="drawer-header">
+          <h2>Customize Express Keys</h2>
+          <button id="btn-close-key-editor" class="mini-btn">✕</button>
+        </div>
+        <p class="hint">Format: <code>Label | keys separated by + | tap or hold</code></p>
+        <textarea id="key-editor-text" rows="10"></textarea>
+        <div class="drawer-actions">
+          <button id="btn-reset-keys" class="mini-btn">Reset Defaults</button>
+          <button id="btn-save-keys" class="mini-btn primary">Save</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/src/app.js"></script>
+</body>
+</html>
