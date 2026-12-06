@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "ios/**"
+      - ".github/workflows/build-ipa.yml"
 
 jobs:
   build-ipa:
@@ -22,16 +23,23 @@ jobs:
       - name: Build Unsigned IPA for Sideloading (SideStore / AltServer-Linux)
         working-directory: ios/PenBridge
         run: |
+          set -euo pipefail
           xcodebuild -project PenBridge.xcodeproj \
             -scheme PenBridge \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            -derivedDataPath build
+            -derivedDataPath build \
+            build
+          APP_PATH="build/Build/Products/Release-iphoneos/PenBridge.app"
+          echo "Built app at: ${APP_PATH}"
+          ls -ld "${APP_PATH}"
+          rm -rf Payload PenBridge-unsigned.ipa
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/PenBridge.app Payload/
+          cp -r "${APP_PATH}" Payload/
           zip -r PenBridge-unsigned.ipa Payload
 
       - name: Upload IPA Artifact

@@ -161,8 +161,10 @@ final class H264LayerView: UIView {
         )
 
         guard let sampleBuf else { return }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuf, createIfNecessary: true) {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuf, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0,
+           let rawDict = CFArrayGetValueAtIndex(attachments, 0) {
+            let dict = unsafeBitCast(rawDict, to: CFMutableDictionary.self)
             CFDictionarySetValue(
                 dict,
                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
@@ -224,7 +226,7 @@ final class H264LayerView: UIView {
                 )
             }
         }
-        if status == noErr, let newDesc {
+        if status == 0, let newDesc {
             formatDesc = newDesc
             let dims = CMVideoFormatDescriptionGetDimensions(newDesc)
             if dims.width > 0, dims.height > 0 {

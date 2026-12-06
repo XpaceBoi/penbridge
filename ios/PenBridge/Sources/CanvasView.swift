@@ -225,7 +225,7 @@ final class PencilTouchView: UIView, UIPencilInteractionDelegate {
 
     // MARK: - Pencil Forwarding & Instant Tip Trail
 
-    private func forwardPencil(_ touches: Set<UITouch>, event: UIEvent?, kind: PenInputKind) {
+    private func forwardPencil(_ touches: [UITouch], event: UIEvent?, kind: PenInputKind) {
         for touch in touches {
             let samples = event?.coalescedTouches(for: touch) ?? [touch]
             for (idx, s) in samples.enumerated() {
